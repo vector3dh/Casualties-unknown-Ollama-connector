@@ -29,8 +29,8 @@ namespace CasualtiesOllama
     }
 
     /// <summary>
-    /// One memory profile = one folder: lessons.json (long-term), runs.json (previous lives), notes.json (what the AI learned about items).
-    /// Turns + Journal are short/medium-term and only live for the current life.
+    /// One memory profile = one folder: lessons.json (long-term), runs.json (previous lives), notes.json (what the AI learned about items),
+    /// players.json (notes about players), state.json (journal + recent turns; kept across lives when KeepShortMemory is on).
     /// </summary>
     public class MemoryStore
     {
@@ -72,10 +72,18 @@ namespace CasualtiesOllama
             lessonsPath = Path.Combine(Dir, "lessons.json");
             runsPath = Path.Combine(Dir, "runs.json");
             notesPath = Path.Combine(Dir, "notes.json");
-            try { if (File.Exists(lessonsPath)) Lessons = JsonConvert.DeserializeObject<List<Lesson>>(File.ReadAllText(lessonsPath)) ?? new List<Lesson>(); } catch (Exception e) { Plugin.Log?.LogWarning("lessons.json: " + e.Message); }
-            try { if (File.Exists(runsPath)) Runs = JsonConvert.DeserializeObject<List<RunRecord>>(File.ReadAllText(runsPath)) ?? new List<RunRecord>(); } catch (Exception e) { Plugin.Log?.LogWarning("runs.json: " + e.Message); }
-            try { if (File.Exists(notesPath)) Notes = JsonConvert.DeserializeObject<Dictionary<string, string>>(File.ReadAllText(notesPath)) ?? new Dictionary<string, string>(); } catch (Exception e) { Plugin.Log?.LogWarning("notes.json: " + e.Message); }
+            Lessons = Read(lessonsPath, new List<Lesson>());
+            Runs = Read(runsPath, new List<RunRecord>());
+            Notes = Read(notesPath, new Dictionary<string, string>());
             LoadState();
+        }
+
+        /// <summary>Reads a JSON file; an unreadable file is copied aside (*.bad) so the next save cannot destroy it.</summary>
+        static T Read<T>(string path, T fallback) where T : class
+        {
+            try { if (File.Exists(path)) return JsonConvert.DeserializeObject<T>(File.ReadAllText(path)) ?? fallback; }
+            catch (Exception e) { Plugin.Log?.LogWarning(Path.GetFileName(path) + " unreadable (" + e.Message + "); kept as " + FileUtil.Backup(path)); }
+            return fallback;
         }
 
         public Dictionary<string, List<string>> PlayerNotes = new Dictionary<string, List<string>>();   // player name -> long-term notes
@@ -87,17 +95,9 @@ namespace CasualtiesOllama
 
         void LoadState()
         {
-            try
-            {
-                if (File.Exists(StatePath))
-                {
-                    var st = JsonConvert.DeserializeObject<SavedState>(File.ReadAllText(StatePath));
-                    if (st != null) { Journal = st.Journal ?? ""; Turns = st.Turns ?? new List<TurnRecord>(); }
-                }
-            }
-            catch (Exception e) { Plugin.Log?.LogWarning("state.json: " + e.Message); }
-            try { if (File.Exists(PlayersPath)) PlayerNotes = JsonConvert.DeserializeObject<Dictionary<string, List<string>>>(File.ReadAllText(PlayersPath)) ?? new Dictionary<string, List<string>>(); }
-            catch (Exception e) { Plugin.Log?.LogWarning("players.json: " + e.Message); }
+            var st = Read<SavedState>(StatePath, null);
+            if (st != null) { Journal = st.Journal ?? ""; Turns = st.Turns ?? new List<TurnRecord>(); }
+            PlayerNotes = Read(PlayersPath, new Dictionary<string, List<string>>());
         }
 
         /// <summary>Saves the short-term memory (journal + recent turns) into this memory profile.</summary>
@@ -107,7 +107,7 @@ namespace CasualtiesOllama
             {
                 int keep = Math.Max(2, Plugin.Instance != null ? Plugin.Instance.Cfg.HistoryTurns + 2 : 8);
                 var turns = Turns.Skip(Math.Max(0, Turns.Count - keep)).ToList();
-                File.WriteAllText(StatePath, JsonConvert.SerializeObject(new SavedState { Journal = Journal, Turns = turns }, Formatting.Indented));
+                FileUtil.WriteAtomic(StatePath, JsonConvert.SerializeObject(new SavedState { Journal = Journal, Turns = turns }, Formatting.Indented));
             }
             catch { }
         }
@@ -139,7 +139,7 @@ namespace CasualtiesOllama
             if (PlayerNotes.TryGetValue(player, out l) && i >= 0 && i < l.Count) { l.RemoveAt(i); if (l.Count == 0) PlayerNotes.Remove(player); SavePlayers(); }
         }
 
-        public void SavePlayers() { try { File.WriteAllText(PlayersPath, JsonConvert.SerializeObject(PlayerNotes, Formatting.Indented)); } catch { } }
+        public void SavePlayers() { try { FileUtil.WriteAtomic(PlayersPath, JsonConvert.SerializeObject(PlayerNotes, Formatting.Indented)); } catch { } }
 
         /// <summary>Clears the journal and recent turns. A normal 'new life' keeps them when KeepShortMemory is on; force = true always clears.</summary>
         public void StartNewRun(bool force = false)
@@ -184,7 +184,7 @@ namespace CasualtiesOllama
         {
             Runs.Add(r);
             while (Runs.Count > 30) Runs.RemoveAt(0);
-            try { File.WriteAllText(runsPath, JsonConvert.SerializeObject(Runs, Formatting.Indented)); } catch { }
+            try { FileUtil.WriteAtomic(runsPath, JsonConvert.SerializeObject(Runs, Formatting.Indented)); } catch { }
         }
 
         public void SetNote(string itemId, string note)
@@ -195,7 +195,7 @@ namespace CasualtiesOllama
         }
 
         public void RemoveNote(string itemId) { if (Notes.Remove(itemId)) SaveNotes(); }
-        public void SaveLessons() { try { File.WriteAllText(lessonsPath, JsonConvert.SerializeObject(Lessons, Formatting.Indented)); } catch { } }
-        public void SaveNotes() { try { File.WriteAllText(notesPath, JsonConvert.SerializeObject(Notes, Formatting.Indented)); } catch { } }
+        public void SaveLessons() { try { FileUtil.WriteAtomic(lessonsPath, JsonConvert.SerializeObject(Lessons, Formatting.Indented)); } catch { } }
+        public void SaveNotes() { try { FileUtil.WriteAtomic(notesPath, JsonConvert.SerializeObject(Notes, Formatting.Indented)); } catch { } }
     }
 }

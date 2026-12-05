@@ -21,6 +21,10 @@ namespace CasualtiesOllama
 
         public bool Typing;
         public bool MouseOver;
+        /// <summary>True while the Control tab waits for a key press to rebind a hotkey (hotkeys are ignored meanwhile).</summary>
+        public bool CapturingKey { get { return capturingKey >= 0; } }
+        int capturingKey = -1;
+        static readonly string[] HotkeyNames = { "Show/hide this panel", "Start/stop the AI", "Emergency stop", "Pointer tool" };
 
         GUIStyle wrap, header, small;
         bool stylesReady;
@@ -32,7 +36,8 @@ namespace CasualtiesOllama
 
         List<string> models = new List<string>();
         string modelStatus = "";
-        bool fetching, fetchedOnce;
+        bool fetching, fetchedOnce, testing;
+        string testStatus = "";
         readonly ConcurrentQueue<Action> mq = new ConcurrentQueue<Action>();
 
         bool dirty;
@@ -91,7 +96,8 @@ namespace CasualtiesOllama
 
             Color oldBg = GUI.backgroundColor;
             GUI.backgroundColor = new Color(0.12f, 0.12f, 0.16f, 1f);
-            rect = GUI.Window(94712, rect, DrawWindow, "Casualties Ollama Agent v2   [F8 hide | F9 start/stop | F10 emergency stop | F7 pointer]");
+            rect = GUI.Window(94712, rect, DrawWindow, "Casualties Ollama Agent v" + Plugin.Version + "   [" + P.GuiKey + " hide | " + P.ToggleKey + " start/stop | "
+                + P.StopKey + " emergency stop | " + P.PointerKey + " pointer]");
             GUI.backgroundColor = oldBg;
 
             if (resizing)
@@ -119,6 +125,12 @@ namespace CasualtiesOllama
             if (!fetchedOnce) { fetchedOnce = true; FetchModels(); }
 
             Event e = Event.current;
+            if (capturingKey >= 0 && e.type == EventType.KeyDown && e.keyCode != KeyCode.None)
+            {
+                if (e.keyCode != KeyCode.Escape) SetHotkey(capturingKey, e.keyCode);
+                capturingKey = -1;
+                e.Use();
+            }
             if (e.type == EventType.KeyDown && e.keyCode == KeyCode.Escape) { GUI.FocusControl(""); e.Use(); }
 
             int newTab = GUILayout.SelectionGrid(tab, tabNames, 6);
@@ -173,6 +185,16 @@ namespace CasualtiesOllama
 
         bool Tg(bool v, string text) { return GUILayout.Toggle(v, text); }
 
+        KeyCode HotkeyAt(int i) { return i == 0 ? P.GuiKey : i == 1 ? P.ToggleKey : i == 2 ? P.StopKey : P.PointerKey; }
+
+        void SetHotkey(int i, KeyCode k)
+        {
+            string n = k.ToString();
+            if (i == 0) Cfg.GuiKey = n; else if (i == 1) Cfg.ToggleKey = n; else if (i == 2) Cfg.StopKey = n; else Cfg.PointerKey = n;
+            P.ParseKeys();
+            Cfg.Save();
+        }
+
         // ------------------------------------------------------------------ tabs
         void TabControl()
         {
@@ -195,7 +217,7 @@ namespace CasualtiesOllama
 
             GUILayout.Space(4);
             GUILayout.Label("Pointer - show the AI a spot", header);
-            Pointer.Armed = Tg(Pointer.Armed, "Pointer tool ON  (left-click in the world = place, right-click = clear; game clicks are disabled while on)  [F7]");
+            Pointer.Armed = Tg(Pointer.Armed, "Pointer tool ON  (left-click in the world = place, right-click = clear; game clicks are disabled while on)  [" + P.PointerKey + "]");
             GUILayout.BeginHorizontal();
             GUILayout.Label("Mode:", GUILayout.Width(50));
             Pointer.Mode = GUILayout.Toolbar(Pointer.Mode, new[] { "Look here (attention)", "Follow it (tracks your mouse)" });
@@ -206,12 +228,23 @@ namespace CasualtiesOllama
             GUILayout.Space(4);
             GUILayout.Label("Quick options", header);
             Cfg.PauseWhileThinking = Tg(Cfg.PauseWhileThinking, "Pause the game while the AI is thinking (turn-based)");
-            Cfg.BlockHumanInput = Tg(Cfg.BlockHumanInput, "Ignore my keyboard/mouse while the AI plays (F10 gives control back)");
+            Cfg.BlockHumanInput = Tg(Cfg.BlockHumanInput, "Ignore my keyboard/mouse while the AI plays (" + P.StopKey + " gives control back; pause, wound view and inventory keys still work)");
             Cfg.ForceNormalSpeed = Tg(Cfg.ForceNormalSpeed, "Cancel the game's fast-forward while the AI plays");
             Cfg.AutoJumpHelper = Tg(Cfg.AutoJumpHelper, "Movement helper: auto-jump over small obstacles");
             Cfg.LedgeGuard = Tg(Cfg.LedgeGuard, "Ledge guard: refuse to walk off big drops (use 'leap' to cross gaps)");
             Cfg.AutoCrouch = Tg(Cfg.AutoCrouch, "Auto-crouch: crouch by itself in 1-block-high tunnels while walking");
             Cfg.AutoGrabRope = Tg(Cfg.AutoGrabRope, "Auto-grab ropes the moment they are in reach (also while falling past them)");
+            Cfg.AutoRestartOnRespawn = Tg(Cfg.AutoRestartOnRespawn, "Start the AI again by itself when a new character spawns after a death");
+
+            GUILayout.Space(4);
+            GUILayout.Label("Hotkeys (click, then press the new key; Esc cancels)", header);
+            for (int i = 0; i < HotkeyNames.Length; i++)
+            {
+                GUILayout.BeginHorizontal();
+                GUILayout.Label(HotkeyNames[i] + ":", GUILayout.Width(200));
+                if (GUILayout.Button(capturingKey == i ? "press a key..." : HotkeyAt(i).ToString(), GUILayout.Width(140))) capturingKey = capturingKey == i ? -1 : i;
+                GUILayout.EndHorizontal();
+            }
 
             GUILayout.Space(4);
             GUILayout.Label("What the AI is thinking", header);
@@ -351,20 +384,21 @@ namespace CasualtiesOllama
 
         void TabModel()
         {
-            bool openai = string.Equals(Cfg.ApiKind, "openai", StringComparison.OrdinalIgnoreCase);
+            bool openai = Cfg.UsesOpenAi;
             GUILayout.Label(openai ? "OpenAI-compatible server" : "Ollama server", header);
             GUILayout.Label("API the server speaks:", small);
-            string[] apiOpts = { "Ollama", "OpenAI-compatible" };
-            int prev = 0;
-            for (int i = 0; i < apiOpts.Length; i++)
-                if (string.Equals(apiOpts[i], Cfg.ApiKind, StringComparison.OrdinalIgnoreCase)) { prev = i; break; }
-            int apiIdx = GUILayout.Toolbar(prev, apiOpts);
+            int prev = openai ? 1 : 0;
+            int apiIdx = GUILayout.Toolbar(prev, new[] { "Ollama", "OpenAI-compatible" });
             // store the canonical value the rest of the code checks for, NOT the label text
             if (apiIdx != prev)
             {
                 Cfg.ApiKind = apiIdx == 0 ? "ollama" : "openai";
+                openai = apiIdx == 1;
                 Cfg.Save();   // persist immediately so switching survives a game restart
                 dirty = true;
+                models = new List<string>();
+                testStatus = "";
+                FetchModels();   // the other server type has a different model list
             }
             GUILayout.BeginHorizontal();
             Cfg.OllamaUrl = Field("url", Cfg.OllamaUrl);
@@ -376,6 +410,10 @@ namespace CasualtiesOllama
             Cfg.ApiKey = GUILayout.PasswordField(Cfg.ApiKey ?? "", '*');
             GUILayout.EndHorizontal();
             GUILayout.Label(modelStatus, small);
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button(testing ? "Testing..." : "Test connection", GUILayout.Width(140))) TestConnection();
+            GUILayout.Label(testStatus, small);
+            GUILayout.EndHorizontal();
 
             GUILayout.Label("Model (click to select, or type a name)", header);
             scrolls[5] = GUILayout.BeginScrollView(scrolls[5], GUILayout.Height(110));
@@ -384,17 +422,29 @@ namespace CasualtiesOllama
             Cfg.Model = Field("model", Cfg.Model);
 
             Cfg.Temperature = Slider("Temperature", Cfg.Temperature, 0f, 1.5f, "0.00");
-            Cfg.NumCtx = Mathf.RoundToInt(Slider("Context window (num_ctx)", Cfg.NumCtx, 2048, 32768, "0") / 1024f) * 1024;
             Cfg.NumPredict = Mathf.RoundToInt(Slider("Max reply tokens", Cfg.NumPredict, 150, 2000, "0") / 50f) * 50;
             Cfg.TimeoutSec = IntSlider("Request timeout (s)", Cfg.TimeoutSec, 20, 600);
 
-            GUILayout.BeginHorizontal();
-            GUILayout.Label("Thinking mode (reasoning models):", GUILayout.Width(280));
-            string[] opts = { "default", "off", "on" };
-            int ti = Array.IndexOf(opts, Cfg.Think); if (ti < 0) ti = 0;
-            ti = GUILayout.Toolbar(ti, opts);
-            Cfg.Think = opts[ti];
-            GUILayout.EndHorizontal();
+            if (openai)
+            {
+                Cfg.OpenAiJsonMode = Tg(Cfg.OpenAiJsonMode, "Ask the server for JSON-only replies (response_format; turn off if the server rejects it)");
+            }
+            else
+            {
+                // Ollama-only knobs: the OpenAI protocol has no equivalent, so they are hidden in OpenAI mode
+                Cfg.NumCtx = Mathf.RoundToInt(Slider("Context window (num_ctx)", Cfg.NumCtx, 2048, 32768, "0") / 1024f) * 1024;
+                GUILayout.BeginHorizontal();
+                GUILayout.Label("Thinking mode (reasoning models):", GUILayout.Width(280));
+                string[] opts = { "default", "off", "on" };
+                int ti = Array.IndexOf(opts, Cfg.Think); if (ti < 0) ti = 0;
+                ti = GUILayout.Toolbar(ti, opts);
+                Cfg.Think = opts[ti];
+                GUILayout.EndHorizontal();
+                GUILayout.BeginHorizontal();
+                GUILayout.Label("Keep the model loaded for (keep_alive, e.g. 30m, -1 = forever):", GUILayout.Width(420));
+                Cfg.KeepAlive = Field("keepalive", Cfg.KeepAlive, 90f);
+                GUILayout.EndHorizontal();
+            }
             GUILayout.Label(openai
                 ? "Tip: paste the base URL of your OpenAI-compatible server (e.g. http://localhost:1234 or https://openrouter.ai/api/v1). The API key is never written into profiles."
                 : "Tip: small fast models with thinking 'off' play best. The API key is never written into profiles.", small);
@@ -594,7 +644,7 @@ namespace CasualtiesOllama
         {
             if (fetching) return;
             fetching = true;
-            modelStatus = "Contacting Ollama...";
+            modelStatus = "Contacting the " + (Cfg.UsesOpenAi ? "OpenAI-compatible server" : "Ollama server") + "...";
             var cfg = Cfg;
             Task.Run(() =>
             {
@@ -609,7 +659,40 @@ namespace CasualtiesOllama
                         fetching = false;
                     });
                 }
-                catch (Exception ex) { string msg = ex.Message; mq.Enqueue(() => { modelStatus = "Could not reach " + (Cfg.ApiKind == "openai" ? "OpenAI server [ApiKind=" + Cfg.ApiKind + "]" : "Ollama [ApiKind=" + Cfg.ApiKind + "]") + ": " + msg; fetching = false; }); }
+                catch (Exception ex)
+                {
+                    string msg = ex.Message;
+                    mq.Enqueue(() => { modelStatus = "Could not reach the " + (cfg.UsesOpenAi ? "OpenAI-compatible server" : "Ollama server") + " at " + cfg.OllamaUrl + ": " + msg; fetching = false; });
+                }
+            });
+        }
+
+        /// <summary>Lists the models and, if a model is chosen, sends one tiny chat request: shows whether URL, key and model all work.</summary>
+        void TestConnection()
+        {
+            if (testing) return;
+            testing = true;
+            testStatus = "Testing...";
+            var cfg = Cfg;
+            Task.Run(() =>
+            {
+                string result;
+                try
+                {
+                    var list = OllamaClient.ListModels(cfg);
+                    result = "Server OK (" + list.Count + " models).";
+                    if (string.IsNullOrEmpty(cfg.Model)) result += " Pick a model to test it too.";
+                    else
+                    {
+                        var sw = System.Diagnostics.Stopwatch.StartNew();
+                        var r = OllamaClient.Chat(cfg, new List<ChatMessage> { new ChatMessage("user", "Reply with the single word: ready") }, false, null, 200);
+                        string reply = Senser.Trunc(r.Content.Replace("\n", " ").Trim(), 40);
+                        if (reply.Length == 0) reply = "(empty reply - a thinking model may have used all tokens on reasoning)";
+                        result += " Model '" + cfg.Model + "' answered in " + (sw.ElapsedMilliseconds / 1000f).ToString("0.0") + "s: \"" + reply + "\"";
+                    }
+                }
+                catch (Exception ex) { result = "FAILED: " + ex.Message; }
+                mq.Enqueue(() => { testStatus = result; testing = false; });
             });
         }
     }

@@ -1,9 +1,28 @@
-# Casualties: Unknown - Ollama Agent v2.1
+# Casualties: Unknown - Ollama Agent v2.2
 
 Targets **Casualties: Unknown v7.0.1 (demo)**; works with or without **Casualties Together**, including MP 5.0.2 and the legacy `KrokoshaCasualtiesMP` API.
-Build: `dotnet build -c Release` in this folder (GamePath is set in the .csproj). Delete any older `CasualtiesOllamaMod*.dll` from `BepInEx\plugins` first.
+Build: `dotnet build -c Release -p:GamePath="<your game folder>"` in this folder (other ways to set the game folder are listed at the top of `CasualtiesOllamaMod2.csproj`). The result is `CasualtiesOllamaMod2.dll`; delete any older `CasualtiesOllamaMod*.dll` from `BepInEx\plugins` first.
 Multiplayer integration uses runtime reflection for player information, chat reading/replies, and carry/piggyback actions, so the MP mod remains optional.
-Hotkeys: F8 panel | F9 start/stop AI | F10 emergency stop | F7 pointer tool. The panel can now be resized by dragging the `//` corner.
+Hotkeys (default, can be changed in the Control tab): F8 panel | F9 start/stop AI | F10 emergency stop | F7 pointer tool. The panel can be resized by dragging the `//` corner.
+
+## v2.2 changes (review against the game's v7.0.1 code)
+| Area | What changed |
+|---|---|
+| Thinking models | The `<think>...</think>` filter was broken (it never matched), so reasoning text could break the JSON reply. Fixed, and a reply whose opening `<think>` tag is missing is cleaned too. |
+| Model tab | The Ollama / OpenAI-compatible switch now shows the right choice and can switch back to Ollama. Switching reloads the model list. New **Test connection** button (checks the server, the key and the chosen model). Ollama-only settings (context window, thinking mode, keep-alive) are hidden in OpenAI mode; OpenAI mode has an optional **JSON-only replies** switch. Newer OpenAI models that refuse `max_tokens` are retried with `max_completion_tokens`. |
+| Pause while thinking | The game's pause handler set the time scale back to 1 every frame, so the "pause" did not reliably hold. It is now enforced after the game's own update. While the pause menu is open the AI does not act or call the LLM. |
+| Human input | "Ignore my keyboard/mouse" no longer blocks Esc (pause menu), the wound view and the inventory key. |
+| Hotkeys | Rebind them in the Control tab (click, press a key). The window title and pointer banner show the real keys. |
+| Wound treatment | `relocate` now plays the game's own dislocation minigame: each push costs the same pain the game charges a player, and it stops above 75 pain. Bare-hand `pull_shrapnel` pulls carefully like a careful player (the game only hurts when the grip slips). Wrench relocation through `apply` is played too. `remove limb` and treatments respect the game's "busy" state. |
+| Crafting | Crafts exactly once (a UI refresh error can no longer cause a second craft that uses up more ingredients). |
+| Journal | A failed or empty summary no longer wipes the journal and is not retried every turn (it waits a few turns; the turn list cannot grow forever). |
+| Memory switches | With long-term memory off, lessons and player notes are no longer sent to the AI. |
+| Chat | Names are matched as whole words ("Bot" no longer matches "bottle"). The AI is told when its chat message was throttled or not allowed. |
+| Respawn | Optional: start the AI again by itself when a new character spawns after a death (Control tab). |
+| Saving | Settings and memory files are written crash-safely; an unreadable file is kept as `*.bad` instead of being overwritten with defaults. |
+| Speed | The ASCII map is only built when it is sent; whole-scene searches for traps and creatures are cached for 3 s. |
+| Prompt | Duplicate action descriptions merged into one clean list (fewer tokens every turn). |
+| Build | The game folder is no longer hard-coded in the project file; a clear error says what to do if it is wrong. The out-of-date prebuilt DLL was removed from the repository (build it yourself or use a release). |
 
 ## v2.1 changes (from your bug report)
 | # | Item | What changed |
@@ -32,7 +51,9 @@ Hotkeys: F8 panel | F9 start/stop AI | F10 emergency stop | F7 pointer tool. The
 
 The Model tab now has an **“API the server speaks”** switch: **Ollama** (default) or **OpenAI-compatible**. Flip it to **OpenAI-compatible** and paste the base URL of any OpenAI-style endpoint into the same URL box — e.g. `http://localhost:1234` (llama.cpp / LM Studio) or `https://openrouter.ai/api/v1`. You don't need to add `/v1`; it is appended automatically (and not doubled if you type it). Put your API key in the API key box if the service needs one (sent as a `Bearer` token). Everything else — model picker, rate limits, memory, scales, prompts — works exactly the same. The key difference under the hood: it POSTs to `/v1/chat/completions` (reading `choices[0].message.content` + `usage`) instead of Ollama's `/api/chat`, and sends `max_tokens` instead of `num_predict`. The reply is still parsed with the same JSON extractor, so structured action output keeps working.
 
-## Things to watch (I could not run the game)
+## Things to watch (built and checked against the game's code, but not played in-game)
+- Pause while thinking: check that the world really stands still while the panel says "Thinking...".
+- `relocate` drives the relocation minigame by pushing the bone toward its socket through the minigame's private fields; if the game changes them the result text says "not supported".
 - `interact` sends `OnUse` to the object like the game does; if some object type needs another message, tell me which one.
 - The AED driver positions the pads and presses the shock button by writing the minigame's private fields; if the game changes them the result text will say "treatment failed".
 - Path planning is bounded (about 28 blocks sideways, 16 vertically). Far targets: it walks as far as the best partial route goes, then re-plans.

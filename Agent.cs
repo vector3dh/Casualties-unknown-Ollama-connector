@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -12,7 +13,7 @@ using UnityEngine;
 namespace CasualtiesOllama
 {
     /// <summary>
-    /// The autonomous loop: observe -> ask Ollama -> queue the returned actions -> execute them -> repeat.
+    /// The autonomous loop: observe -> ask the LLM (Ollama or OpenAI-compatible) -> queue the returned actions -> execute them -> repeat.
     /// Network calls run on a background thread; everything that touches Unity runs on the main thread.
     /// </summary>
     public class Agent
@@ -39,6 +40,8 @@ namespace CasualtiesOllama
         public int QueueCount { get { return queue.Count; } }
         public bool HasBody { get { return lastBody != null; } }
         public bool SkipHumanInput { get { return Active && Cfg.BlockHumanInput; } }
+        /// <summary>True while the mod keeps the game paused (thinking or waiting for a rate limit). Plugin.LateUpdate enforces it.</summary>
+        public bool HoldingPause { get { return pausedByUs; } }
 
         // ---- internals ----
         readonly ConcurrentQueue<Action> mainQ = new ConcurrentQueue<Action>();
@@ -57,7 +60,8 @@ namespace CasualtiesOllama
         readonly List<string> sentByUs = new List<string>();
         string parseFeedback;
         int consecutiveFailures;
-        bool postmortemDone;
+        int summarizeRetryTurn;          // after a failed journal summary, wait until this turn before trying again
+        bool postmortemDone, restartOnNewBody;
         string logFile;
 
         public Agent(Plugin p)
@@ -151,7 +155,9 @@ namespace CasualtiesOllama
             var names = new List<string>();
             if (!string.IsNullOrWhiteSpace(Cfg.AiName)) names.Add(Cfg.AiName.Trim());
             if (!string.IsNullOrWhiteSpace(Cfg.AiAliases)) names.AddRange(Cfg.AiAliases.Split(',').Select(x => x.Trim()).Where(x => x.Length > 0));
-            foreach (var n in names) if (text.IndexOf(n, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            // whole words only: "Bot" must not match "bottle" or "robot"
+            foreach (var n in names)
+                if (Regex.IsMatch(text, "(?<![\\p{L}\\p{N}_])" + Regex.Escape(n) + "(?![\\p{L}\\p{N}_])", RegexOptions.IgnoreCase)) return true;
             return false;
         }
 
@@ -191,8 +197,13 @@ namespace CasualtiesOllama
             if (string.IsNullOrWhiteSpace(text)) return;
             text = text.Replace("\r", " ").Replace("\n", " ").Trim();
             if (text.Length > 150) text = text.Substring(0, 150);
-            if (!Cfg.Allow.Chat) { AddChat("system", "(chat not allowed) " + text); return; }
-            if (Time.realtimeSinceStartup - lastChatSent < Cfg.ChatCooldown) { AddChat("system", "(chat throttled) " + text); return; }
+            if (!Cfg.Allow.Chat) { AddChat("system", "(chat not allowed) " + text); pendingResults.Add("chat: NOT sent (the human does not allow chat messages)"); return; }
+            if (Time.realtimeSinceStartup - lastChatSent < Cfg.ChatCooldown)
+            {
+                AddChat("system", "(chat throttled) " + text);
+                pendingResults.Add("chat: NOT sent, you are writing too often (wait " + Cfg.ChatCooldown.ToString("0.#") + "s between chat messages)");
+                return;
+            }
             lastChatSent = Time.realtimeSinceStartup;
             AddChat("AI -> multiplayer chat", text);
             if (Cfg.ReplyInChat && MP.Present)
@@ -233,12 +244,17 @@ namespace CasualtiesOllama
             if (!Active) { ReleasePause(); return; }
             if (b == null) { Status = "Waiting for a game (no player in the scene)"; Exec.ResetControls(); ReleasePause(); return; }
             if (!b.alive) { OnDeath(); return; }
+            if (PauseHandler.paused)   // the human opened the pause menu: do not act or spend LLM calls
+            {
+                if (!thinking) Status = "Game paused (pause menu)";
+                return;
+            }
 
             float dt = Time.deltaTime;
             Exec.Update(dt);
 
             if ((thinking && Cfg.PauseWhileThinking) || rateWaiting) HoldPause(); else ReleasePause();
-            if (!thinking && !rateWaiting && Cfg.ForceNormalSpeed && Time.timeScale > 1.01f && PlayerCamera.main != null) PlayerCamera.main.SetTimeScale(0, false);
+            if (!thinking && !rateWaiting && Cfg.ForceNormalSpeed && Time.timeScale > 1.01f && PlayerCamera.main != null) PlayerCamera.main.SetTimeScale(PlayerCamera.SpeedType.Normal, false);
 
             if (thinking) { Status = "Thinking... " + (Time.realtimeSinceStartup - thinkStartRT).ToString("0") + "s"; return; }
 
@@ -298,17 +314,20 @@ namespace CasualtiesOllama
         void OnNewBody()
         {
             Mem.StartNewRun();
-            prevSnap = null; queue.Clear(); cur = null; TurnNo = 0; postmortemDone = false;
+            prevSnap = null; queue.Clear(); cur = null; TurnNo = 0; postmortemDone = false; summarizeRetryTurn = 0;
             runStartTime = Time.time;
             pendingResults.Clear();
             Exec.ResetControls();
             AddLog("New character / run detected.");
+            bool restart = restartOnNewBody; restartOnNewBody = false;
+            if (restart && Cfg.AutoRestartOnRespawn && !Active) { Start(); AddLog("AI restarted automatically for the new character."); }
         }
 
         void OnDeath()
         {
             if (postmortemDone) return;
             postmortemDone = true;
+            restartOnNewBody = true;
             Active = false; queue.Clear(); cur = null;
             Exec.ResetControls(); ReleasePause();
             Status = "The character died.";
@@ -427,7 +446,10 @@ namespace CasualtiesOllama
             int keep = Cfg.ShortMemory ? Mathf.Max(1, Cfg.HistoryTurns) : 0;
             int oldCount = Mem.Turns.Count - keep;
             List<TurnRecord> toSummarize = null;
-            if (Cfg.ShortMemory && oldCount >= Mathf.Max(2, Cfg.SummarizeEvery)) toSummarize = Mem.Turns.Take(oldCount).ToList();
+            if (Cfg.ShortMemory && oldCount >= Mathf.Max(2, Cfg.SummarizeEvery) && TurnNo >= summarizeRetryTurn) toSummarize = Mem.Turns.Take(oldCount).ToList();
+            // safety net: if summaries keep failing, do not let the turn list grow forever
+            int hardCap = keep + 3 * Mathf.Max(2, Cfg.SummarizeEvery);
+            if (Mem.Turns.Count > hardCap && toSummarize == null) Mem.Turns.RemoveRange(0, Mem.Turns.Count - hardCap);
 
             var recentTurns = keep > 0 ? Mem.Turns.Skip(Math.Max(0, Mem.Turns.Count - keep)).ToList() : new List<TurnRecord>();
             string system = Prompts.BuildSystem(Cfg, Mem, toSummarize != null ? JournalMarker : null);
@@ -452,11 +474,17 @@ namespace CasualtiesOllama
                     {
                         try { newJournal = Summarize(cfg, oldJournal, toSummarize); }
                         catch (Exception e) { Plugin.Log?.LogWarning("Summarize failed: " + e.Message); }
+                        if (string.IsNullOrWhiteSpace(newJournal)) newJournal = null;   // an empty summary must never wipe the journal
                         string j = newJournal ?? oldJournal ?? "";
                         msgs[0] = new ChatMessage("system", system.Replace(JournalMarker, j));
                     }
                     var r = OllamaClient.Chat(cfg, msgs, true);
-                    mainQ.Enqueue(() => OnResponse(myId, compact, r.Content, newJournal, toSummarize));
+                    bool summaryFailed = toSummarize != null && newJournal == null;
+                    mainQ.Enqueue(() =>
+                    {
+                        if (summaryFailed) summarizeRetryTurn = TurnNo + Mathf.Max(2, cfg.SummarizeEvery);
+                        OnResponse(myId, compact, r.Content, newJournal, toSummarize);
+                    });
                 }
                 catch (Exception e) { mainQ.Enqueue(() => OnError(myId, e)); }
             });
@@ -474,7 +502,7 @@ namespace CasualtiesOllama
                 new ChatMessage("system", "You maintain the memory journal of an AI playing a survival game. Be factual, compact, and keep information that will matter later."),
                 new ChatMessage("user", sb.ToString())
             };
-            return OllamaClient.Chat(cfg, msgs, false, null, 450).Content.Trim();
+            return OllamaClient.Chat(cfg, msgs, false, null, 450).Content.Trim();   // reasoning already stripped by the client
         }
 
         void OnResponse(int id, string compact, string raw, string newJournal, List<TurnRecord> summarized)
@@ -552,8 +580,8 @@ namespace CasualtiesOllama
             ReleasePause();
             LastError = e.Message;
             consecutiveFailures++;
-            AddLog("Ollama error (" + consecutiveFailures + "x): " + e.Message);
-            if (consecutiveFailures >= 3) { Stop("Ollama error: " + e.Message); return; }
+            AddLog("LLM server error (" + consecutiveFailures + "x): " + e.Message);
+            if (consecutiveFailures >= 3) { Stop("LLM server error: " + e.Message); return; }
             lastThinkEnd = Time.realtimeSinceStartup + 2f;
         }
     }

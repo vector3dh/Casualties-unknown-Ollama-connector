@@ -33,8 +33,8 @@ Two ways to install: use a **pre-built DLL** (easiest), or **compile it yourself
 
 ## Option A - Pre-built DLL
 
-1. Download `CasualtiesOllamaMod.dll` from the Releases page.
-2. **Delete any old `CasualtiesOllamaMod.dll`** (v1 or v2.0) from `BepInEx\plugins`. Two versions will both patch the game and conflict.
+1. Download `CasualtiesOllamaMod2.dll` from the Releases page.
+2. **Delete any old `CasualtiesOllamaMod*.dll`** (v1, v2.0, v2.1) from `BepInEx\plugins`. Two versions will both patch the game and conflict.
 3. Copy the new DLL into:
    `<game folder>\BepInEx\plugins\`
 4. Launch the game.
@@ -50,23 +50,25 @@ Two ways to install: use a **pre-built DLL** (easiest), or **compile it yourself
 - BepInEx already installed and the game run once (Step 1), so the needed DLLs exist
 
 ### Steps
-1. Open the `CasualtiesOllamaMod v2` folder.
-2. Open `CasualtiesOllamaMod.csproj` in a text editor and set **`GamePath`** to your game folder, for example:
-   ```xml
-   <GamePath>D:\SteamLibrary\steamapps\common\Casualties Unknown Demo</GamePath>
+1. Open a terminal (PowerShell) in the folder with `CasualtiesOllamaMod2.csproj`.
+2. Build, telling it where the game is:
    ```
-   Don't leave stray text between the XML tags (this caused a `MSB4067` error before).
-3. Open a terminal (PowerShell) in that folder and run:
+   dotnet build -c Release -p:GamePath="D:\SteamLibrary\steamapps\common\Casualties Unknown Demo"
    ```
-   dotnet build -c Release
-   ```
-4. The compiled `CasualtiesOllamaMod.dll` will be in the build output folder (usually `bin\Release\netstandard2.1\`).
-5. Delete any old copy from `BepInEx\plugins`, then copy the new DLL there.
+   Other ways to set the game folder (so you can just run `dotnet build -c Release` next time):
+   - set an environment variable `CASUALTIES_GAME_PATH` to the game folder, or
+   - create a file `GamePath.props` next to the .csproj (git ignores it):
+     ```xml
+     <Project><PropertyGroup><GamePath>D:\SteamLibrary\steamapps\common\Casualties Unknown Demo</GamePath></PropertyGroup></Project>
+     ```
+   Without any of these, the default Steam folder `C:\Program Files (x86)\Steam\steamapps\common\Casualties Unknown Demo` is used.
+3. If `BepInEx\plugins` exists in the game folder, the build copies `CasualtiesOllamaMod2.dll` there by itself. Otherwise copy it from `bin\Release\netstandard2.1\`.
+4. Delete any old `CasualtiesOllamaMod*.dll` from `BepInEx\plugins` (only the new `CasualtiesOllamaMod2.dll` should be there).
 
 ### If the build fails
 - **Missing member errors** (e.g. `'Body' does not contain a definition for …`): your game version differs from v7.0.1. The game renamed or removed a field. Send the error text in an issue.
 - **`MSB4067`** on the .csproj: a malformed XML element. Check the lines it points to.
-- **Missing references**: confirm `GamePath` is correct and the game's `*_Data\Managed` folder exists.
+- **`Game not found at ...`** or **missing references**: `GamePath` points to the wrong folder. It must be the folder that contains `CasualtiesUnknown_Data\Managed` and `BepInEx\core`.
 
 ---
 
@@ -89,7 +91,7 @@ Two ways to install: use a **pre-built DLL** (easiest), or **compile it yourself
 
 ## Optional - Multiplayer mod
 
-To use chat reading, player detection and carrying, install [Casualties Together 4.0.1](https://github.com/creaturefeaturelarry/casualties-together) following its own instructions. The AI mod works with or without it.
+To use chat reading, player detection and carrying, install [Casualties Together](https://github.com/creaturefeaturelarry/casualties-together) (MP 5.0.2; the older `KrokoshaCasualtiesMP` builds are detected too) following its own instructions. The AI mod works with or without it.
 
 In the **Multiplayer** tab you can toggle chat reading, set the reply mode (when addressed / always / never) and set the name and aliases the AI responds to.
 
@@ -97,4 +99,4 @@ In the **Multiplayer** tab you can toggle chat reading, set the reply mode (when
 
 ## Uninstalling
 
-Delete `CasualtiesOllamaMod.dll` from `BepInEx\plugins`. Saved profiles and memories can be deleted from the mod's config/data folder inside `BepInEx` if you want a clean slate.
+Delete `CasualtiesOllamaMod2.dll` from `BepInEx\plugins`. Saved profiles and memories can be deleted from the mod's config/data folder inside `BepInEx` if you want a clean slate.

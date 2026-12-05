@@ -155,7 +155,7 @@ namespace CasualtiesOllama
                     if (d <= R) found.Add(new KeyValuePair<float, Component>(d, uo));
                 }
                 int extras = 0;
-                var bes = UnityEngine.Object.FindObjectsOfType<BuildingEntity>().Where(x => x != null).OrderBy(x => Vector2.Distance(p, x.transform.position));
+                var bes = UnityEngine.Object.FindObjectsOfType<BuildingEntity>().Where(x => x != null).OrderBy(x => Vector2.Distance(p, x.transform.position));   // live: health changes
                 foreach (var be in bes)
                 {
                     if (extras >= 5) break;
@@ -207,8 +207,9 @@ namespace CasualtiesOllama
         {
             try
             {
-                var mem = Plugin.Instance != null ? Plugin.Instance.Mem : null;
-                if (mem == null) return "";
+                var pl = Plugin.Instance;
+                var mem = pl != null ? pl.Mem : null;
+                if (mem == null || !pl.Cfg.LongMemory) return "";     // long-term memory switched off: player notes are not used
                 var notes = mem.NotesFor(name);
                 if (notes.Count == 0) return "";
                 return "\n      your notes about " + name + ": " + string.Join("; ", notes.Take(4).ToArray());

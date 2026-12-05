@@ -144,13 +144,22 @@ namespace CasualtiesOllama
         // ------------------------------------------------------------------ entity discovery
         static Type GameType(string name) { return typeof(Body).Assembly.GetType(name); }
 
+        // Whole-scene searches (FindObjectsOfType) are slow; the results are cached for a few seconds per type.
+        // Positions and trap states are still read live every turn; only the "which objects exist" list is reused.
+        const float SceneCacheSeconds = 3f;
+        static readonly Dictionary<string, KeyValuePair<float, List<Component>>> sceneCache = new Dictionary<string, KeyValuePair<float, List<Component>>>();
+
         static List<Component> FindAll(string typeName)
         {
+            KeyValuePair<float, List<Component>> hit;
+            if (sceneCache.TryGetValue(typeName, out hit) && Time.realtimeSinceStartup - hit.Key < SceneCacheSeconds)
+                return hit.Value.Where(c => c != null).ToList();
             var res = new List<Component>();
             Type t = GameType(typeName);
-            if (t == null) return res;
-            try { foreach (var o in UnityEngine.Object.FindObjectsOfType(t)) { var c = o as Component; if (c != null) res.Add(c); } } catch { }
-            return res;
+            if (t != null)
+                try { foreach (var o in UnityEngine.Object.FindObjectsOfType(t)) { var c = o as Component; if (c != null) res.Add(c); } } catch { }
+            sceneCache[typeName] = new KeyValuePair<float, List<Component>>(Time.realtimeSinceStartup, res);
+            return new List<Component>(res);
         }
 
         static string TrapState(Component c)
@@ -208,8 +217,11 @@ namespace CasualtiesOllama
                     add(c.gameObject, t == "TraderScript" ? "trader (NPC)" : t.Replace("Script", "").Replace("Behaviour", "").Replace("Handler", " creature"));
             try
             {
-                foreach (var be in UnityEngine.Object.FindObjectsOfType<BuildingEntity>())
+                foreach (var c in FindAll("BuildingEntity"))
+                {
+                    var be = (BuildingEntity)c;
                     if (be.animal) add(be.gameObject, be.id);
+                }
             }
             catch { }
             return res;
@@ -504,12 +516,7 @@ namespace CasualtiesOllama
                         noteIds.Add(it.id);
                         string extra = "";
                         Container cont = it.GetComponent<Container>();
-                        if (cont != null && cont.itemCount > 0)
-                        {
-                            var names = new List<string>();
-                            foreach (Transform t in cont.transform) { Item ci = t.GetComponent<Item>(); if (ci != null) names.Add(ItemLabel(ci)); }
-                            extra = " (holds " + names.Count + " item(s), see BAG CONTENTS)";
-                        }
+                        if (cont != null && cont.itemCount > 0) extra = " (holds " + cont.itemCount + " item(s), see BAGS / CONTAINERS)";
                         sb.AppendLine("  [" + i + "] " + slotName + (i == b.handSlot ? " (ACTIVE HAND)" : "") + ": " + ItemName(it) + FlagsIfKnown(it, cfg) + extra);
                     }
                     else if (b.slots[i].canPickUp)
@@ -518,11 +525,7 @@ namespace CasualtiesOllama
             }
             if (s.Wearing)
             {
-                try
-                {
-                    var worn = b.GetAllWearables();
-                    SenserExtra.Worn(sb, b, idx);
-                }
+                try { SenserExtra.Worn(sb, b, idx); }
                 catch { }
             }
             if (mem != null && noteIds.Count > 0)
@@ -587,7 +590,7 @@ namespace CasualtiesOllama
             // ---- map ----
             string map = "";
             if (s.Map && cfg.MapMode != "ascii") SenserExtra.CompactVision(sb, b, cfg, idx, hazards.Select(e => e.Go).ToList(), creatures.Select(e => e.Go).ToList());
-            if (s.Map)
+            if (s.Map && cfg.MapMode != "compact")     // the ASCII picture is only built when it will be sent
             {
                 int W = Mathf.Clamp(cfg.MapHalfWidth, 3, 25), H = Mathf.Clamp(cfg.MapHalfHeight, 2, 15);
                 int px = Mathf.FloorToInt(p.x), py = Mathf.FloorToInt(p.y);
@@ -625,7 +628,7 @@ namespace CasualtiesOllama
                 map = ms.ToString();
             }
 
-            return new Observation { Compact = sb.ToString(), Map = (cfg.MapMode == "compact") ? "" : map, Snap = snap };
+            return new Observation { Compact = sb.ToString(), Map = map, Snap = snap };
         }
     }
 }
