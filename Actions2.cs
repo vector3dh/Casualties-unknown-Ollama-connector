@@ -25,10 +25,13 @@ namespace CasualtiesOllama
         static readonly FieldInfo MdDes = AccessTools.Field(typeof(ManualDefibMinigame), "desiredCharge");
         static readonly FieldInfo MdChg = AccessTools.Field(typeof(ManualDefibMinigame), "charging");
         static readonly FieldInfo ShObjects = AccessTools.Field(typeof(ShrapnelMinigame), "objects");
+        static readonly FieldInfo DlVel = AccessTools.Field(typeof(DislocationMinigame), "boneVelocity");
+        static readonly FieldInfo DlBone = AccessTools.Field(typeof(DislocationMinigame), "bone");
+        static readonly FieldInfo DlFinish = AccessTools.Field(typeof(DislocationMinigame), "FinishSpot");
 
         static readonly HashSet<string> ExtraVerbs = new HashSet<string>
         {
-            "climb", "mount", "interact", "remove", "store", "take", "combine", "pull_shrapnel", "piggyback", "dismount", "carry", "drop_carried"
+            "climb", "mount", "interact", "remove", "store", "take", "combine", "pull_shrapnel", "relocate", "piggyback", "dismount", "carry", "drop_carried"
         };
 
         static string DeniedExtra(string verb, PermissionSettings A)
@@ -112,6 +115,7 @@ namespace CasualtiesOllama
                 case "climb": return StepClimb(a, b, idx, dt, out res);
                 case "mount": return StepMount(a, b, dt, out res);
                 case "pull_shrapnel": return StepShrapnel(a, b, dt, out res);
+                case "relocate": return StepRelocate(a, b, dt, out res);
                 case "interact": res = DoInteract(a, b, idx); return true;
                 case "remove": res = DoRemove(a, b, idx); return true;
                 case "store": res = DoStore(a, b, idx); return true;
@@ -187,7 +191,7 @@ namespace CasualtiesOllama
                     else if (st == 5)
                     {
                         MinigameBase.main.EndMinigame();
-                        res = "AED analysed the heart: NO shock advised (the rhythm is not fibrillating - or the pads were not on the chest limb)";
+                        res = "AED analysed the heart: NO shock advised (the pads are on the chest and the heart rhythm is not fibrillating)";
                         return true;
                     }
                     return false;
@@ -239,6 +243,7 @@ namespace CasualtiesOllama
                 }
 
                 if (mg is ShrapnelMinigame) return DriveShrapnel((ShrapnelMinigame)mg, a, b, dt, a.LimbRef, out res);
+                if (mg is DislocationMinigame) return DriveDislocation((DislocationMinigame)mg, a, b, dt, a.LimbRef, out res);   // e.g. a wrench applied to a limb
 
                 MinigameBase.main.EndMinigame();
                 res = "this treatment starts a hand-operated minigame (" + mg.GetType().Name + ") that I cannot play; it was closed";
@@ -262,15 +267,10 @@ namespace CasualtiesOllama
                 foreach (var o in objs)
                 {
                     if (o == null || o.anchoredPosition.y >= 35f) continue;
-                    o.anchoredPosition = new Vector2(o.anchoredPosition.x, 70f);    // pulled out of the wound
-                    if (!sm.hasTweezers)
-                    {
-                        limb.skinHealth -= UnityEngine.Random.Range(4f, 6f);
-                        limb.bleedAmount += UnityEngine.Random.Range(0.4f, 1f);
-                        limb.pain += UnityEngine.Random.Range(9f, 16f);
-                        try { b.DoGoreSound(); } catch { }
-                    }
-                    a.Cool = 0.4f;
+                    // pulled slowly straight up and out of the wound, like a careful player: in the game only a slipping grip
+                    // (yanking too fast or sideways) hurts, so a careful pull costs nothing extra
+                    o.anchoredPosition = new Vector2(o.anchoredPosition.x, 70f);
+                    a.Cool = sm.hasTweezers ? 0.35f : 0.6f;
                     break;
                 }
             }
@@ -288,6 +288,7 @@ namespace CasualtiesOllama
                 if (l == null) { res = "pull_shrapnel: limb '" + a.Limb + "' not found"; return true; }
                 if (!l.hasShrapnel) { res = l.name + " has no shrapnel"; return true; }
                 if (!b.conscious) { res = "cannot do that while unconscious"; return true; }
+                if (!b.allowUseItem) { res = "cannot treat wounds right now (busy, climbing or restrained)"; return true; }
                 if (MinigameBase.main.currentMinigame != null) { res = "another treatment is in progress"; return true; }
                 a.LimbRef = l; a.Count = l.shrapnel; a.Cool = 0.5f;
                 a.Pending = l.name;
@@ -298,12 +299,85 @@ namespace CasualtiesOllama
             if (mg == null)
             {
                 if (a.T < 0.5f) return false;
-                res = "pulled the shrapnel out of the " + a.Pending + " with bare hands (painful, it bleeds more now); remaining pieces: " + (a.LimbRef != null ? a.LimbRef.shrapnel : 0);
+                int left = a.LimbRef != null ? a.LimbRef.shrapnel : 0;
+                res = (left == 0 ? "pulled all shrapnel out of the " : "pulled shrapnel out of the ") + a.Pending + " by hand; remaining pieces: " + left + "; limb now: " + (a.LimbRef != null ? LimbState(a.LimbRef) : "?");
                 return true;
             }
             ShrapnelMinigame sm = mg as ShrapnelMinigame;
             if (sm == null) { res = "a different minigame is open"; return true; }
             return DriveShrapnel(sm, a, b, dt, a.LimbRef, out res);
+        }
+
+        // ---------------------------------------------------------------- dislocated joints (the game's own DislocationMinigame)
+        bool StepRelocate(AiAction a, Body b, float dt, out string res)
+        {
+            res = null;
+            if (!a.Flag)
+            {
+                a.Flag = true;
+                Limb l = ResolveLimb(b, a.Limb);
+                if (l == null) { res = "relocate: limb '" + a.Limb + "' not found"; return true; }
+                if (!l.dislocated) { res = l.name + " is not dislocated"; return true; }
+                if (!b.conscious) { res = "cannot do that while unconscious"; return true; }
+                if (!b.allowUseItem) { res = "cannot treat wounds right now (busy, climbing or restrained)"; return true; }
+                if (b.averagePain > 75f) { res = "too much pain (" + Mathf.RoundToInt(b.averagePain) + " > 75) to relocate a joint. Take painkillers first"; return true; }
+                if (MinigameBase.main.currentMinigame != null) { res = "another treatment is in progress"; return true; }
+                a.LimbRef = l; a.Pending = l.name; a.Extra = l.pain; a.Cool = 0.5f;
+                MinigameBase.main.StartMinigame(new DislocationMinigame(l), null);
+                return false;
+            }
+            Minigame mg = MinigameBase.main.currentMinigame;
+            if (mg == null)
+            {
+                if (a.T < 0.3f) return false;
+                Limb l = a.LimbRef;
+                if (l == null) { res = "relocate: the limb is gone"; return true; }
+                res = (l.dislocated ? "the " + a.Pending + " joint is STILL dislocated after " : "relocated the " + a.Pending + " joint with ")
+                      + a.Count + " push(es) (pain +" + Mathf.Max(0, Mathf.RoundToInt(l.pain - a.Extra)) + ")" + (l.broken ? "; the bone BROKE" : "");
+                return true;
+            }
+            DislocationMinigame dm = mg as DislocationMinigame;
+            if (dm == null) { res = "a different minigame is open"; return true; }
+            return DriveDislocation(dm, a, b, dt, a.LimbRef, out res);
+        }
+
+        /// <summary>Plays the relocation minigame like the game expects a human to: push the bone back toward its socket in a few hits.
+        /// Every hit costs the same pain as the game charges a human (bare hands 15-24, wrench 4-10, a tiny chance to break the bone bare-handed).</summary>
+        bool DriveDislocation(DislocationMinigame dm, AiAction a, Body b, float dt, Limb limb, out string res)
+        {
+            res = null;
+            if (limb == null) { MinigameBase.main.EndMinigame(); res = "relocate: the limb is gone"; return true; }
+            if (b.averagePain > 75f)
+            {
+                MinigameBase.main.EndMinigame();
+                res = "stopped relocating the " + limb.name + " after " + a.Count + " push(es): too much pain (" + Mathf.RoundToInt(b.averagePain) + " > 75). "
+                      + (limb.dislocated ? "Still dislocated; take painkillers, then relocate again" : "The joint is back in place");
+                return true;
+            }
+            if (a.T > 20f) { MinigameBase.main.EndMinigame(); res = "gave up relocating the " + limb.name + " (took too long)"; return true; }
+            if (DlVel == null || DlBone == null || DlFinish == null) { MinigameBase.main.EndMinigame(); res = "relocate: this game version's minigame is not supported"; return true; }
+
+            a.Cool -= dt;
+            Vector2 vel = (Vector2)DlVel.GetValue(dm);
+            RectTransform bone = DlBone.GetValue(dm) as RectTransform;
+            if (a.Cool > 0f || vel.magnitude > 5f || bone == null) return false;       // let the last push settle first
+
+            Vector2 to = (Vector2)DlFinish.GetValue(null) - bone.anchoredPosition;
+            float dist = to.magnitude;
+            if (dist < 1f) return false;
+            // the bone travels about as far as the velocity it gets, so a push of 'dist' lands it in the socket
+            float push = Mathf.Min(dist, dm.hasWrench ? UnityEngine.Random.Range(150f, 230f) : UnityEngine.Random.Range(90f, 170f));
+            DlVel.SetValue(dm, vel + to / dist * push);
+            if (dm.hasWrench) limb.pain += UnityEngine.Random.Range(4f, 10f);
+            else
+            {
+                limb.pain += UnityEngine.Random.Range(15f, 24f);
+                if (UnityEngine.Random.value > 0.995f) limb.BreakBone();
+            }
+            try { Sound.Play("boneHit", Vector2.zero, true, true, null, 0.4f); } catch { }
+            a.Count++;
+            a.Cool = 0.5f;
+            return false;
         }
 
         // ---------------------------------------------------------------- object interaction
@@ -330,6 +404,8 @@ namespace CasualtiesOllama
             {
                 Limb l = ResolveLimb(b, a.Limb);
                 if (l == null) return "remove: limb '" + a.Limb + "' not found";
+                if (!b.conscious) return "cannot do that while unconscious";
+                if (!b.allowUseItem) return "cannot do that right now (busy, climbing or restrained)";
                 TourniquetScript tq = l.GetComponent<TourniquetScript>();
                 if (tq != null) { tq.TakeOff(); return "took the tourniquet off the " + l.name; }
                 SplintLimb sp = l.GetComponent<SplintLimb>();

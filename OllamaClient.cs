@@ -134,7 +134,6 @@ namespace CasualtiesOllama
 
         public static List<string> ListModels(AiSettings cfg)
         {
-            Plugin.Log?.LogInfo("ListModels -> ApiKind=[" + cfg.ApiKind + "] openai=" + cfg.UsesOpenAi + " base=[" + cfg.OllamaUrl + "]");
             if (cfg.UsesOpenAi)
                 return OpenAiListModels(cfg);
 
@@ -151,14 +150,13 @@ namespace CasualtiesOllama
         static List<string> OpenAiListModels(AiSettings cfg)
         {
             string url = OpenAiBase(cfg) + "/models";
-            Plugin.Log?.LogInfo("OpenAI ListModels URL -> " + url);
             var req = Make(cfg, url, "GET", 10);
             var jo = JObject.Parse(Read(req));
             var list = new List<string>();
             var arr = jo["data"] as JArray;
             if (arr != null) foreach (var m in arr) { string n = (string)m["id"]; if (!string.IsNullOrEmpty(n)) list.Add(n); }
-            var admins = jo["results"] as JArray;   // some proxies use 'results' instead of 'data'
-            if (admins != null) foreach (var m in admins) { string n = (string)m["id"]; if (!string.IsNullOrEmpty(n)) list.Add(n); }
+            var results = jo["results"] as JArray;   // some proxies use 'results' instead of 'data'
+            if (results != null) foreach (var m in results) { string n = (string)m["id"]; if (!string.IsNullOrEmpty(n)) list.Add(n); }
             list.Sort();
             return list;
         }
@@ -205,7 +203,6 @@ namespace CasualtiesOllama
         public static ChatResult Chat(AiSettings cfg, List<ChatMessage> messages, bool useSchema, JObject customSchema = null, int numPredict = 0)
         {
             bool openai = cfg.UsesOpenAi;
-            Plugin.Log?.LogInfo("Chat -> openai=" + openai + " ApiKind=[" + cfg.ApiKind + "] model=[" + cfg.Model + "]");
 
             var msgs = new JArray();
             foreach (var m in messages) msgs.Add(new JObject { ["role"] = m.Role, ["content"] = m.Content });
@@ -225,6 +222,7 @@ namespace CasualtiesOllama
                     ["max_tokens"] = numPredict > 0 ? numPredict : (cfg.NumPredict > 0 ? cfg.NumPredict : 700)
                 };
                 // Ollama-specific knobs (keep_alive, num_ctx, think, format) are not part of the OpenAI schema.
+                if (useSchema && cfg.OpenAiJsonMode) body["response_format"] = new JObject { ["type"] = "json_object" };
                 url = OpenAiBase(cfg) + "/chat/completions";
             }
             else
@@ -248,16 +246,20 @@ namespace CasualtiesOllama
             }
 
             string payload = body.ToString(Newtonsoft.Json.Formatting.None);
-            var req = Make(cfg, url, "POST", cfg.TimeoutSec);
-            req.ContentType = "application/json";
-            byte[] bytes = Encoding.UTF8.GetBytes(payload);
-            req.ContentLength = bytes.Length;
-            using (var s = req.GetRequestStream()) s.Write(bytes, 0, bytes.Length);
-
             var res = new ChatResult();
             try
             {
-                var jo = JObject.Parse(Read(req));
+                string reply;
+                try { reply = Post(cfg, url, payload); }
+                catch (Exception e) when (openai && e.Message.Contains("max_completion_tokens"))
+                {
+                    // newer OpenAI models reject 'max_tokens' and ask for 'max_completion_tokens' instead
+                    body["max_completion_tokens"] = body["max_tokens"];
+                    body.Remove("max_tokens");
+                    payload = body.ToString(Newtonsoft.Json.Formatting.None);
+                    reply = Post(cfg, url, payload);
+                }
+                var jo = JObject.Parse(reply);
                 // OpenAI: choices[0].message.content ; Ollama: message.content. Pull the text and
                 // strip any reasoning block. Fallbacks keep it working against token-less servers.
                 string content = openai
@@ -273,7 +275,7 @@ namespace CasualtiesOllama
                     res.PromptTokens = (int?)jo["prompt_eval_count"] ?? 0;
                     res.EvalTokens = (int?)jo["eval_count"] ?? 0;
                 }
-                res.Content = Regex.Replace(content, "< think>.*?< /think>", "", RegexOptions.Singleline).Trim();
+                res.Content = StripReasoning(content);
                 if (res.PromptTokens + res.EvalTokens == 0) res.PromptTokens = (payload.Length + content.Length) / 4;
             }
             finally
@@ -282,6 +284,27 @@ namespace CasualtiesOllama
                 Plugin.Instance?.Limiter?.Record(res.PromptTokens + res.EvalTokens);
             }
             return res;
+        }
+
+        static string Post(AiSettings cfg, string url, string payload)
+        {
+            var req = Make(cfg, url, "POST", cfg.TimeoutSec);
+            req.ContentType = "application/json";
+            byte[] bytes = Encoding.UTF8.GetBytes(payload);
+            req.ContentLength = bytes.Length;
+            using (var s = req.GetRequestStream()) s.Write(bytes, 0, bytes.Length);
+            return Read(req);
+        }
+
+        /// <summary>Removes the reasoning block that thinking models put before their answer (&lt;think&gt;...&lt;/think&gt;),
+        /// including a block whose opening tag was cut off by the server.</summary>
+        public static string StripReasoning(string content)
+        {
+            if (string.IsNullOrEmpty(content)) return "";
+            string s = Regex.Replace(content, "<(think|thinking|reasoning)>.*?</\\1>", "", RegexOptions.Singleline | RegexOptions.IgnoreCase);
+            int close = s.LastIndexOf("</think>", StringComparison.OrdinalIgnoreCase);
+            if (close >= 0) s = s.Substring(close + "</think>".Length);
+            return s.Trim();
         }
 
         public static string ExtractJson(string s)

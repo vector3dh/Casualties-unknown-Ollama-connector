@@ -68,6 +68,7 @@ namespace CasualtiesOllama
         public string Think = "default";       // default | off | on
         public string KeepAlive = "30m";
         public int TimeoutSec = 180;
+        public bool OpenAiJsonMode = false;    // OpenAI-compatible only: ask the server for JSON-only replies (response_format)
 
         // ---- identity ----
         public string AiName = "Bot";
@@ -87,6 +88,7 @@ namespace CasualtiesOllama
         public bool AutoCrouch = true;         // crouch automatically when a 1-block-high tunnel is ahead
         public bool AutoGrabRope = true;       // grab a rope the moment it is within reach (also while falling past it)
         public bool KeepShortMemory = true;    // short-term memory + journal are saved to disk and survive restarts / new lives
+        public bool AutoRestartOnRespawn = false;   // start the AI again by itself when a new character spawns after a death
         public string MapMode = "compact";     // compact | ascii | both
 
         // ---- rate limits (0 = unlimited) ----
@@ -144,7 +146,10 @@ namespace CasualtiesOllama
             string path = System.IO.Path.Combine(dir, "settings.json");
             AiSettings s = null;
             try { if (File.Exists(path)) s = JsonConvert.DeserializeObject<AiSettings>(File.ReadAllText(path)); }
-            catch (Exception e) { Plugin.Log?.LogWarning("settings.json unreadable, using defaults: " + e.Message); }
+            catch (Exception e)
+            {
+                Plugin.Log?.LogWarning("settings.json unreadable, using defaults: " + e.Message + ". The old file was kept as " + FileUtil.Backup(path));
+            }
             if (s == null) s = new AiSettings();
             if (s.Sense == null) s.Sense = new SenseSettings();
             if (s.Allow == null) s.Allow = new PermissionSettings();
@@ -154,8 +159,40 @@ namespace CasualtiesOllama
 
         public void Save()
         {
-            try { File.WriteAllText(Path, JsonConvert.SerializeObject(this, Formatting.Indented)); }
+            try { FileUtil.WriteAtomic(Path, JsonConvert.SerializeObject(this, Formatting.Indented)); }
             catch (Exception e) { Plugin.Log?.LogWarning("Could not save settings: " + e.Message); }
+        }
+    }
+
+    /// <summary>Crash-safe file helpers: a save never leaves a half-written file, and an unreadable file is kept instead of being overwritten.</summary>
+    public static class FileUtil
+    {
+        /// <summary>Writes to a temporary file first and then swaps it in, so a crash mid-write cannot corrupt the old file.</summary>
+        public static void WriteAtomic(string path, string text)
+        {
+            string tmp = path + ".tmp";
+            File.WriteAllText(tmp, text);
+            if (File.Exists(path))
+            {
+                try { File.Replace(tmp, path, null); return; }
+                catch (PlatformNotSupportedException) { }
+                catch (IOException) { }
+                File.Delete(path);
+            }
+            File.Move(tmp, path);
+        }
+
+        /// <summary>Copies an unreadable file aside (name.bad, name.bad2...) and returns the backup's file name.</summary>
+        public static string Backup(string path)
+        {
+            try
+            {
+                string bad = path + ".bad";
+                for (int i = 2; File.Exists(bad); i++) bad = path + ".bad" + i;
+                File.Copy(path, bad);
+                return System.IO.Path.GetFileName(bad);
+            }
+            catch { return "(backup failed)"; }
         }
     }
 
@@ -185,7 +222,7 @@ namespace CasualtiesOllama
                 JObject jo = JObject.FromObject(cfg);
                 jo.Remove("ApiKey");
                 jo.Remove("ActiveProfile");
-                File.WriteAllText(Path.Combine(Dir(root), name + ".json"), jo.ToString(Formatting.Indented));
+                FileUtil.WriteAtomic(Path.Combine(Dir(root), name + ".json"), jo.ToString(Formatting.Indented));
                 cfg.ActiveProfile = name;
                 return true;
             }

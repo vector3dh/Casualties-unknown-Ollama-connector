@@ -48,11 +48,13 @@ namespace CasualtiesOllama
         }
         static int I(JToken t, int def) { return (t == null || t.Type == JTokenType.Null) ? def : Mathf.RoundToInt(F(t, def)); }
         static string S(JToken t) { return (t == null || t.Type == JTokenType.Null) ? "" : t.ToString().Trim(); }
+        static string FirstNonEmpty(params string[] v) { foreach (var x in v) if (!string.IsNullOrEmpty(x)) return x; return ""; }
 
         public static AiAction FromJson(JObject o)
         {
             var a = new AiAction();
-            a.Do = (S(o["do"]) + S(o["action"]) + S(o["type"])).ToLowerInvariant().Trim();
+            // the verb normally comes in "do"; some models write "action" or "type" instead. Use the first one given (never glue them together).
+            a.Do = FirstNonEmpty(S(o["do"]), S(o["action"]), S(o["type"])).ToLowerInvariant().Replace(' ', '_');
             if (a.Do.Length == 0) return null;
             a.Dir = S(o["dir"]).ToLowerInvariant();
             a.Target = S(o["target"]).ToUpperInvariant();
@@ -372,7 +374,7 @@ namespace CasualtiesOllama
                 case "walljump":   // zig-zag up a wall / shaft
                 {
                     int times = Mathf.Clamp(a.Times, 1, 8);
-                    if (!a.Started || !a.Flag)
+                    if (!a.Flag)
                     {
                         a.Flag = true;
                         a.Extra = a.Dir == "left" ? -1f : (a.Dir == "right" ? 1f : (Touching(b, -1f) ? -1f : 1f));
@@ -408,15 +410,6 @@ namespace CasualtiesOllama
                     return false;
                 }
 
-                case "climb":
-                {
-                    float sec = Mathf.Clamp(a.Sec <= 0f ? 2f : a.Sec, 0.3f, 10f);
-                    float dy = a.Dir == "down" ? -1f : 1f;
-                    WantMove = new Vector2(0f, dy);
-                    if (a.T > 1f && b.currentClimbable == null && dy > 0f) { WantMove = Vector2.zero; res = "climb: nothing to grab (stand right at a rope/ladder, see CLIMBABLES)"; return true; }
-                    if (a.T >= sec) { WantMove = Vector2.zero; res = (b.currentClimbable != null ? "on a rope/ladder, " : "") + Moved(a, b); return true; }
-                    return false;
-                }
 
                 case "crouch":
                 {
@@ -575,29 +568,7 @@ namespace CasualtiesOllama
                     return false;
                 }
 
-                case "relocate":
-                {
-                    Limb l = ResolveLimb(b, a.Limb);
-                    if (l == null) { res = "relocate: limb '" + a.Limb + "' not found"; return true; }
-                    if (!l.dislocated) { res = l.name + " is not dislocated"; return true; }
-                    if (!b.conscious) { res = "cannot do that while unconscious"; return true; }
-                    if (b.averagePain > 75f) { res = "too much pain (" + Mathf.RoundToInt(b.averagePain) + " > 75) to relocate a joint. Take painkillers first"; return true; }
-                    l.pain += 22f; l.UnDislocate();
-                    res = "relocated the " + l.name + " joint (it hurt: pain +22)";
-                    return true;
-                }
 
-                case "pull_shrapnel":
-                {
-                    Limb l = ResolveLimb(b, a.Limb);
-                    if (l == null) { res = "pull_shrapnel: limb '" + a.Limb + "' not found"; return true; }
-                    int n = l.shrapnel;
-                    if (n <= 0) { res = l.name + " has no shrapnel"; return true; }
-                    l.shrapnel = 0; l.skinHealth -= 5f * n; l.bleedAmount += 0.7f * n; l.pain += 12f * n;
-                    try { b.DoGoreSound(); } catch { }
-                    res = "pulled " + n + " piece(s) of shrapnel out of the " + l.name + " (painful, it bleeds more now)";
-                    return true;
-                }
 
                 case "grab":
                 {
@@ -696,12 +667,10 @@ namespace CasualtiesOllama
                     Recipe r = idx.Recipes[n - 1];
                     string nm = Senser.Strip(r.simpleName);
                     if (r.GetItemsForRecipe() == null) { res = "craft: you no longer have the ingredients for " + nm + " nearby"; return true; }
-                    try { PlayerCamera.main.selectedRecipe = r.index; PlayerCamera.main.TryCraft(); res = "crafted " + nm + " (check your inventory / the ground next to you)"; }
-                    catch (Exception e1)
-                    {
-                        try { r.TryMake(); res = "crafted " + nm; }
-                        catch (Exception e2) { res = "crafting " + nm + " failed: " + e2.Message; Plugin.Log?.LogWarning("craft: " + e1.Message); }
-                    }
+                    // craft exactly once (TryCraft = TryMake + a UI refresh; a failing refresh must not trigger a second craft)
+                    try { r.TryMake(); res = "crafted " + nm + " (check your inventory / the ground next to you)"; }
+                    catch (Exception e) { res = "crafting " + nm + " failed: " + e.Message; Plugin.Log?.LogWarning("craft: " + e); return true; }
+                    try { PlayerCamera.main.RefreshRecipeList(); } catch { }
                     return true;
                 }
 

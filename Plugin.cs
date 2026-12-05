@@ -10,10 +10,11 @@ using UnityEngine.EventSystems;
 
 namespace CasualtiesOllama
 {
-    [BepInPlugin(Guid, "Casualties Ollama Agent v2", "0.2.0")]
+    [BepInPlugin(Guid, "Casualties Ollama Agent v2", Version)]
     public class Plugin : BaseUnityPlugin
     {
         public const string Guid = "com.vector.casualties.ollama2";
+        public const string Version = "2.2.0";
 
         public static Plugin Instance;
         public static ManualLogSource Log;
@@ -26,6 +27,10 @@ namespace CasualtiesOllama
         public string DataDir;
 
         KeyCode guiKey = KeyCode.F8, toggleKey = KeyCode.F9, stopKey = KeyCode.F10, pointerKey = KeyCode.F7;
+        public KeyCode GuiKey { get { return guiKey; } }
+        public KeyCode ToggleKey { get { return toggleKey; } }
+        public KeyCode StopKey { get { return stopKey; } }
+        public KeyCode PointerKey { get { return pointerKey; } }
 
         void Awake()
         {
@@ -44,7 +49,7 @@ namespace CasualtiesOllama
             ParseKeys();
 
             var harmony = new Harmony(Guid);
-            Type[] patches = { typeof(Patch_Update), typeof(Patch_HandleInput), typeof(Patch_PointerOverUI), typeof(Patch_PointerOverUIList), typeof(Patch_Alert) };
+            Type[] patches = { typeof(Patch_Update), typeof(Patch_HandleInput), typeof(Patch_PointerOverUI), typeof(Patch_PointerOverUIList), typeof(Patch_Alert), typeof(Patch_PauseHandler) };
             foreach (var t in patches)
             {
                 try { harmony.PatchAll(t); }
@@ -52,16 +57,23 @@ namespace CasualtiesOllama
             }
             try { DamageHooks.Install(harmony); } catch (Exception e) { Log.LogWarning("Damage hooks: " + e.Message); }
 
-            Log.LogInfo("Casualties Ollama Agent v2 loaded. Data folder: " + DataDir + ". Multiplayer mod: " + (MP.Present ? "found" : "not found (yet)"));
+            Log.LogInfo("Casualties Ollama Agent v" + Version + " loaded. Data folder: " + DataDir + ". Multiplayer mod: " + (MP.Present ? "found" : "not found (yet)"));
         }
 
         public void ParseKeys()
         {
+            guiKey = Key(Cfg.GuiKey, KeyCode.F8);
+            toggleKey = Key(Cfg.ToggleKey, KeyCode.F9);
+            stopKey = Key(Cfg.StopKey, KeyCode.F10);
+            pointerKey = Key(Cfg.PointerKey, KeyCode.F7);
+        }
+
+        static KeyCode Key(string name, KeyCode fallback)
+        {
             KeyCode k;
-            if (Enum.TryParse(Cfg.GuiKey, true, out k)) guiKey = k;
-            if (Enum.TryParse(Cfg.ToggleKey, true, out k)) toggleKey = k;
-            if (Enum.TryParse(Cfg.StopKey, true, out k)) stopKey = k;
-            if (Enum.TryParse(Cfg.PointerKey, true, out k)) pointerKey = k;
+            if (!string.IsNullOrWhiteSpace(name) && Enum.TryParse(name.Trim(), true, out k) && k != KeyCode.None) return k;
+            if (!string.IsNullOrWhiteSpace(name)) Log?.LogWarning("Unknown hotkey '" + name + "', using " + fallback);
+            return fallback;
         }
 
         public void SwitchMemory(string name)
@@ -85,13 +97,16 @@ namespace CasualtiesOllama
 
         void Update()
         {
-            if (Input.GetKeyDown(guiKey)) Gui.Toggle();
-            if (!Gui.Typing)
+            if (!Gui.CapturingKey)     // while a hotkey is being rebound, the pressed key must not also trigger its old action
             {
-                if (Input.GetKeyDown(toggleKey)) Agent.Toggle();
-                if (Input.GetKeyDown(pointerKey)) Pointer.Armed = !Pointer.Armed;
+                if (Input.GetKeyDown(guiKey)) Gui.Toggle();
+                if (!Gui.Typing)
+                {
+                    if (Input.GetKeyDown(toggleKey)) Agent.Toggle();
+                    if (Input.GetKeyDown(pointerKey)) Pointer.Armed = !Pointer.Armed;
+                }
+                if (Input.GetKeyDown(stopKey)) { Agent.Stop("emergency stop"); Pointer.Armed = false; }
             }
-            if (Input.GetKeyDown(stopKey)) { Agent.Stop("emergency stop"); Pointer.Armed = false; }
 
             Gui.UpdateMouseState();
             if (Pointer.Armed && !Gui.MouseOver)
@@ -103,6 +118,13 @@ namespace CasualtiesOllama
 
             try { Agent.Tick(); }
             catch (Exception e) { Log.LogError(e); }
+        }
+
+        /// <summary>Runs after every Update (including the game's PauseHandler, which resets a time scale of 0 back to 1 every frame),
+        /// so "pause while thinking" really holds the game still.</summary>
+        void LateUpdate()
+        {
+            if (Agent != null && Agent.HoldingPause) Time.timeScale = 0f;
         }
 
         void OnGUI()
@@ -126,7 +148,7 @@ namespace CasualtiesOllama
         public static int Mode;        // 0 = look here, 1 = follow it (pointer tracks the mouse)
         public static Vector2 World;
         static GameObject go;
-        static GUIStyle style;
+        static GUIStyle style, labelStyle, bannerStyle;
 
         public static Transform Tf
         {
@@ -156,7 +178,12 @@ namespace CasualtiesOllama
         public static void DrawMarker()
         {
             if (!Set && !Armed) return;
-            if (style == null) { style = new GUIStyle(GUI.skin.label) { fontSize = 26, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter }; }
+            if (style == null)
+            {
+                style = new GUIStyle(GUI.skin.label) { fontSize = 26, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
+                labelStyle = new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleCenter, fontSize = 12 };
+                bannerStyle = new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleCenter, fontSize = 13, fontStyle = FontStyle.Bold };
+            }
             Camera cam = Cam();
             if (cam == null) return;
             if (Set)
@@ -167,12 +194,15 @@ namespace CasualtiesOllama
                     Color old = GUI.color;
                     GUI.color = new Color(1f, 0.9f, 0.1f, 1f);
                     GUI.Label(new Rect(sp.x - 25f, Screen.height - sp.y - 20f, 50f, 40f), "X", style);
-                    GUI.Label(new Rect(sp.x - 60f, Screen.height - sp.y + 10f, 120f, 22f), Mode == 1 ? "AI: follow" : "AI: look here", new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleCenter, fontSize = 12 });
+                    GUI.Label(new Rect(sp.x - 60f, Screen.height - sp.y + 10f, 120f, 22f), Mode == 1 ? "AI: follow" : "AI: look here", labelStyle);
                     GUI.color = old;
                 }
             }
             if (Armed)
-                GUI.Label(new Rect(Screen.width / 2f - 230f, 8f, 460f, 24f), "POINTER TOOL: left-click = place pointer, right-click = clear (F7 = off)", new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleCenter, fontSize = 13, fontStyle = FontStyle.Bold });
+            {
+                string key = Plugin.Instance != null ? Plugin.Instance.PointerKey.ToString() : "F7";
+                GUI.Label(new Rect(Screen.width / 2f - 230f, 8f, 460f, 24f), "POINTER TOOL: left-click = place pointer, right-click = clear (" + key + " = off)", bannerStyle);
+            }
         }
     }
 
@@ -191,17 +221,40 @@ namespace CasualtiesOllama
         }
     }
 
-    /// <summary>Skip the game's keyboard handling while typing in the mod's text boxes or while the AI is in control.</summary>
+    /// <summary>Skip the game's keyboard handling while typing in the mod's text boxes or while the AI is in control.
+    /// While the AI plays, the human can still pause (Esc), look at the wound view and open the inventory: on those frames the game's
+    /// handler runs, and the AI's controls are pushed into the body again right after it (Patch_Update).</summary>
     [HarmonyPatch(typeof(PlayerCamera), "HandleInput")]
     static class Patch_HandleInput
     {
+        static readonly string[] PassThrough = { "pause", "woundview", "toggleinventory" };
+
         static bool Prefix()
         {
             var p = Plugin.Instance;
             if (p == null) return true;
-            if (p.Gui != null && p.Gui.Typing) return false;
-            if (p.Agent != null && p.Agent.SkipHumanInput) return false;
+            if (p.Gui != null && (p.Gui.Typing || p.Gui.CapturingKey)) return false;
+            if (p.Agent != null && p.Agent.SkipHumanInput)
+            {
+                if (PauseHandler.paused) return true;     // the pause menu needs the game's own input handling to close
+                foreach (string bind in PassThrough)
+                {
+                    try { if (Input.GetKeyDown(KeyBinds.GetBind(bind))) return true; } catch { }
+                }
+                return false;
+            }
             return true;
+        }
+    }
+
+    /// <summary>The game's PauseHandler sets a time scale of 0 back to 1 every frame; keep the AI's "pause while thinking" in place.</summary>
+    [HarmonyPatch(typeof(PauseHandler), "Update")]
+    static class Patch_PauseHandler
+    {
+        static void Postfix()
+        {
+            var p = Plugin.Instance;
+            if (p != null && p.Agent != null && p.Agent.HoldingPause) Time.timeScale = 0f;
         }
     }
 
@@ -313,21 +366,13 @@ namespace CasualtiesOllama
             catch { }
         }
 
-        public static void ExplosionPost(object[] __args)
+        public static void ExplosionPost(ExplosionParams param)
         {
             try
             {
                 Body b = Local();
-                if (b == null || __args == null || __args.Length == 0 || __args[0] == null) return;
-                object p = __args[0];
-                Type t = p.GetType();
-                object pos = null;
-                FieldInfo f = t.GetField("position") ?? t.GetField("pos");
-                if (f != null) pos = f.GetValue(p);
-                else { PropertyInfo pr = t.GetProperty("position") ?? t.GetProperty("pos"); if (pr != null) pos = pr.GetValue(p, null); }
-                Vector2 ep;
-                if (pos is Vector2) ep = (Vector2)pos; else if (pos is Vector3) ep = (Vector3)pos; else return;
-                float d = Vector2.Distance(ep, b.transform.position);
+                if (b == null || param == null) return;
+                float d = Vector2.Distance(param.position, b.transform.position);
                 if (d < 14f) DamageLog.Note("an explosion " + d.ToString("0.0") + " blocks away");
             }
             catch { }

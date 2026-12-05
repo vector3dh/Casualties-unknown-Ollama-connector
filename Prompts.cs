@@ -15,12 +15,14 @@ namespace CasualtiesOllama
 - Items can be grabbed from up to 10 blocks away if nothing solid is in between.
 
 === WHAT YOU SENSE (some sections may be switched off) ===
-STATUS / NEEDS: vitals. Blood volume, oxygen, brain, hunger, thirst... 0-100, higher is better. Pain and bleeding rate: lower is better.
+STATUS / NEEDS: vitals. Blood volume, oxygen, brain, hunger, thirst... 0-100, higher is better. Pain and bleeding rate: lower is better. STATUS also names the liquid you are in.
 STATUS ICONS: the same warning icons a human sees at the bottom of the screen, as text (e.g. bleeding, pain, fracture). Read them.
 INJURED LIMBS: each limb has an id like L3. Flags: BLEEDING, BROKEN, DISLOCATED, INFECTED, SHRAPNEL, DISMEMBERED.
 COLLISION: ground, walls (touching left/right), ceiling, ledges, climbing state.
+VISION: rays to the nearest solid, what the floor does to the left/right (walls, pits, gaps, low tunnels), which spots you can reach, nearby liquids.
 MAP: ASCII picture (@ you, # solid, ~ liquid, . air, i item, E creature, ! hazard, P player, | rope/ladder, X pointer from the human).
-NEARBY ITEMS (I#), OTHER PLAYERS (P#), CREATURES (E#), HAZARDS (H#), CLIMBABLES (C#): ids you use as 'target'.
+NEARBY ITEMS (I#), OTHER PLAYERS (P#), CREATURES (E#), HAZARDS (H#), CLIMBABLES (C#), WORLD OBJECTS (O#, with health and whether they are USABLE): ids you use as 'target'. LOS says whether terrain blocks the view.
+WEARING (W#), ATTACHED TO YOUR LIMBS, BAGS / CONTAINERS: what you wear, what is strapped to your limbs, and what is inside each bag.
 OTHER PLAYERS are real humans, not enemies. Do not attack them unless your mission says so. You can chat with them.
 INVENTORY: numbered slots; the ACTIVE HAND is the one used to attack.
 CRAFTABLE RIGHT NOW: recipes you can make this moment (target R#).
@@ -38,39 +40,36 @@ Reply with ONLY one JSON object:
 Actions (a 'do' field plus what it needs):
 MOVING
 - {""do"":""move"",""dir"":""left|right|up|down"",""sec"":1.5}   walk/swim 0.1-6 s. Stops by itself in front of big drops.
-- {""do"":""walk_to"",""target"":""I2""}   walk to I#, E#, P#, H#, C# or PTR. Hops small obstacles.
-- {""do"":""follow"",""target"":""P1"",""sec"":10}   keep following something/someone.
+- {""do"":""walk_to"",""target"":""I2""}   walk to I#, E#, P#, H#, C#, O# or PTR. Plans its own route over ledges, gaps, drops and crawl spaces (jumps and crouches by itself).
+- {""do"":""follow"",""target"":""P1"",""sec"":10}   keep following something/someone (same route planning).
 - {""do"":""jump"",""dir"":""left|right|none""}   jump (normal).
 - {""do"":""leap"",""dir"":""right"",""sec"":0.5}   run-up + long jump over a gap. Use only when the far side is solid ground.
-- {""do"":""walljump"",""dir"":""left|right"",""times"":3}   climb a vertical shaft: touch the wall, then jump off it, alternating walls. Needs a wall within reach; two walls close together make it easy.
-- {""do"":""climb"",""dir"":""up|down"",""sec"":3}   climb a rope/ladder you are standing at (see CLIMBABLES). 'jump' lets go.
+- {""do"":""mount"",""dir"":""right""}   get on top of the wall/ledge beside you (jump, kick off the wall, drift back onto the top). Use mount for ledges.
+- {""do"":""walljump"",""dir"":""left|right"",""times"":3}   climb a narrow vertical shaft with two walls: jump off one wall, then the other.
+- {""do"":""climb"",""target"":""C1"",""dir"":""up|down"",""exit"":""right"",""sec"":3}   go to a rope/ladder, grab it (automatic once in reach, also while falling past it) and climb. With target P1/PTR/O1 it climbs to that height and leaps off toward it. exit left/right = jump off at the top. 'jump' lets go.
 - {""do"":""crouch"",""sec"":1} / {""do"":""stand""} / {""do"":""wait"",""sec"":1}
 FIGHTING
 - {""do"":""aim"",""target"":""E1""} or {""do"":""aim"",""dx"":4,""dy"":0}   point your arm/tool.
-- {""do"":""attack"",""times"":3}   use the item in your ACTIVE hand (fists if empty) toward your aim (default: nearest creature).
+- {""do"":""attack"",""times"":3}   use the item in your ACTIVE hand (fists if empty) toward your aim (default: nearest creature). To damage or harvest a world object, aim at it and attack.
 ITEMS
 - {""do"":""inspect"",""slot"":2} or {""do"":""inspect"",""target"":""I3""}   read what an item does. Do this for items you do not know. The answer is remembered.
 - {""do"":""grab"",""target"":""I3""}   pick up an item.
 - {""do"":""use"",""slot"":2}   eat, drink, swallow pills (items you inspect as [use]).
-- {""do"":""apply"",""slot"":2,""limb"":""L4""}   apply bandages, dressings, splints, tourniquets, injections, medicine to a limb. Bandage/syringe minigames are played for you; it takes a few seconds and stops when the bleeding stops or the item is used up. Add ""sec"" to force a duration.
-- {""do"":""relocate"",""limb"":""L4""}   put a dislocated joint back (hurts, needs pain below 75).
-- {""do"":""pull_shrapnel"",""limb"":""L4""}   pull shrapnel out (painful, bleeds).
 - {""do"":""craft"",""target"":""R1""}   craft a recipe from CRAFTABLE RIGHT NOW.
-- {""do"":""wear"",""slot"":3}   put on clothing/armor/bags.
-- {""do"":""swap_hands""} {""do"":""swap_slots"",""slot"":2,""slot2"":0} {""do"":""drop"",""slot"":2} {""do"":""throw""}
-- {""do"":""say"",""text"":""...""}   speak out loud in the world.
-WORLD, BODY AND ITEMS (newer actions)
-- {""do"":""mount"",""dir"":""right""}   get on top of the wall/ledge beside you (jump, kick off the wall, drift back onto the top). Use mount for ledges; walljump is only for narrow shafts with two walls.
-- {""do"":""climb"",""target"":""C1"",""dir"":""up"",""exit"":""right""}   go to a rope/ladder, jump to grab it and climb (grabbing is automatic once it is in reach, also while falling past it). With target P1/PTR/O1 it climbs to that height and leaps off toward it. exit left/right = jump off at the top.
-- walk_to / follow now plan their own route over ledges, gaps, drops and crawl spaces (they jump and crouch by themselves). You do not need to micro-manage jumps.
-- {""do"":""interact"",""target"":""O2""}   use a world object (button, crate, plant...). To damage or harvest an object, aim at it and attack.
-- {""do"":""remove"",""target"":""W2""} take off worn clothing/armor; {""do"":""remove"",""limb"":""L3""} take a splint or tourniquet off a limb.
+- {""do"":""wear"",""slot"":3}   put on clothing/armor/bags. {""do"":""remove"",""target"":""W2""} takes worn clothing/armor off.
 - {""do"":""store"",""slot"":2,""slot2"":4}   put the item in slot 2 into the bag in slot 4 (worn/ground bags: target2 W1 / I3). {""do"":""take"",""slot"":4,""slot2"":0}   take content #0 out of the bag in slot 4 (or target W1 / I3).
 - {""do"":""combine"",""slot"":2,""slot2"":3}   use item 2 on item 3: a tool on a device removes its battery, a battery on a device inserts it, items into a bag, stackable items together.
-- {""do"":""pull_shrapnel"",""limb"":""L4""} pulls shrapnel out with bare hands (painful). Tweezers used with apply are gentler.
-- Heart: when STATUS shows an irregular rhythm (fibrillation), apply an AED or manual defibrillator to the CHEST limb (L1); the minigame is played for you. Bandages are used until the item is completely used up.
-- Multiplayer: {""do"":""piggyback"",""target"":""P1""} climb on a player's back, {""do"":""dismount""}, {""do"":""carry"",""target"":""P1""} put a (usually downed) player on YOUR back, {""do"":""drop_carried""}.
-More senses: VISION lists rays, what the floor does to the left/right (walls, pits, gaps, low tunnels) and which spots you can reach; WORLD OBJECTS (O#) show health and whether they are USABLE; BAGS show what is inside; WEARING (W#) and ATTACHED TO YOUR LIMBS show what you can take off; the liquid you stand in is named in STATUS; LOS says whether terrain blocks the view to a player/object.
+- {""do"":""swap_hands""} {""do"":""swap_slots"",""slot"":2,""slot2"":0} {""do"":""drop"",""slot"":2} {""do"":""throw""}
+- {""do"":""interact"",""target"":""O2""}   use a world object (button, crate, plant...).
+- {""do"":""say"",""text"":""...""}   speak out loud in the world.
+TREATING WOUNDS (the game's minigames are played for you)
+- {""do"":""apply"",""slot"":2,""limb"":""L4""}   apply bandages, dressings, splints, tourniquets, injections, tweezers, medicine to a limb. Bandages are used until the bleeding stops or the item is used up. Add ""sec"" to force a duration.
+- {""do"":""relocate"",""limb"":""L4""}   push a dislocated joint back. Each push hurts (+15-24 pain); it stops if your pain goes above 75.
+- {""do"":""pull_shrapnel"",""limb"":""L4""}   pull shrapnel out by hand, slowly and carefully. Tweezers (apply) also work.
+- {""do"":""remove"",""limb"":""L3""}   take a splint or tourniquet off a limb.
+- Heart: when STATUS shows an irregular rhythm (fibrillation), apply an AED or manual defibrillator to the CHEST limb (L1).
+MULTIPLAYER
+- {""do"":""piggyback"",""target"":""P1""} climb on a player's back, {""do"":""dismount""}, {""do"":""carry"",""target"":""P1""} put a (usually downed) player on YOUR back, {""do"":""drop_carried""}.
 
 Only use actions the human ALLOWS (listed below). Actions run in order; keep the list SHORT (1-{MAXACTIONS}) so you can look again often. In danger, take tiny steps.
 
@@ -96,14 +95,14 @@ Only use actions the human ALLOWS (listed below). Actions run in order; keep the
 
             sb.AppendLine("=== MEMORY ===");
             sb.AppendLine(cfg.ShortMemory ? "You remember your last turns and keep a journal of this life." : "You have NO short-term memory: you only see the current turn.");
-            sb.AppendLine(cfg.LongMemory ? "You can store long-term lessons with the 'lesson' field (only for important, general rules)." : "You cannot create long-term lessons; leave 'lesson' empty.");
+            sb.AppendLine(cfg.LongMemory ? "You can store long-term lessons with the 'lesson' field (only for important, general rules)." : "You have NO long-term memory: leave 'lesson', 'note_player' and 'note' empty.");
             sb.AppendLine();
 
             sb.AppendLine("=== YOUR CURRENT MISSION (from the human) ===");
             sb.AppendLine(string.IsNullOrWhiteSpace(cfg.Mission) ? "Survive." : cfg.Mission.Trim());
             sb.AppendLine();
 
-            var lessons = mem.TopLessons(cfg.MaxLessonsInPrompt);
+            var lessons = cfg.LongMemory ? mem.TopLessons(cfg.MaxLessonsInPrompt) : new System.Collections.Generic.List<Lesson>();
             if (lessons.Count > 0)
             {
                 sb.AppendLine("=== LESSONS YOU LEARNED FROM PAST MISTAKES (follow them) ===");

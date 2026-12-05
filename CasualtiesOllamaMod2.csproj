@@ -1,9 +1,20 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <!--
+    Where the game is installed. Pick ONE way to set it (no need to edit this file):
+      1. on the command line:   dotnet build -c Release -p:GamePath="D:\SteamLibrary\steamapps\common\Casualties Unknown Demo"
+      2. an environment variable named CASUALTIES_GAME_PATH
+      3. a file next to this one called GamePath.props (ignored by git), containing:
+           <Project><PropertyGroup><GamePath>your game folder</GamePath></PropertyGroup></Project>
+    Otherwise the default Steam folder on Windows is used.
+  -->
+  <Import Project="GamePath.props" Condition="Exists('GamePath.props')" />
+
   <PropertyGroup>
-    <GamePath>/home/speedymule/.local/share/Steam/steamapps/common/Casualties Unknown Demo</GamePath>
-    <ManagedPath>$(GamePath)\CasualtiesUnknown_Data\Managed</ManagedPath>
-    <BepInExCore>$(GamePath)\BepInEx\core</BepInExCore>
+    <GamePath Condition="'$(GamePath)' == ''">$(CASUALTIES_GAME_PATH)</GamePath>
+    <GamePath Condition="'$(GamePath)' == ''">C:/Program Files (x86)/Steam/steamapps/common/Casualties Unknown Demo</GamePath>
+    <ManagedPath>$(GamePath)/CasualtiesUnknown_Data/Managed</ManagedPath>
+    <BepInExCore>$(GamePath)/BepInEx/core</BepInExCore>
   </PropertyGroup>
 
   <PropertyGroup>
@@ -32,9 +43,13 @@
 
   <!-- The multiplayer mod is NOT referenced: it is accessed through reflection, so this mod works with or without it. -->
 
+  <Target Name="CheckGamePath" BeforeTargets="ResolveAssemblyReferences" Condition="!Exists('$(ManagedPath)/Assembly-CSharp.dll')">
+    <Error Text="Game not found at '$(GamePath)'. Set GamePath: dotnet build -c Release -p:GamePath=&quot;your game folder&quot; (see the top of CasualtiesOllamaMod2.csproj)." />
+  </Target>
+
   <Target Name="CopyToPlugins" AfterTargets="Build" Condition="Exists('$(GamePath)/BepInEx/plugins')">
     <Copy SourceFiles="$(OutDir)CasualtiesOllamaMod2.dll" DestinationFolder="$(GamePath)/BepInEx/plugins" />
-    <Message Importance="high" Text="Copied CasualtiesOllamaMod2.dll to $(GamePath)\BepInEx\plugins  (delete the OLD CasualtiesOllamaMod.dll from that folder!)" />
+    <Message Importance="high" Text="Copied CasualtiesOllamaMod2.dll to $(GamePath)/BepInEx/plugins  (delete any OLD CasualtiesOllamaMod.dll from that folder!)" />
   </Target>
 
 </Project>
